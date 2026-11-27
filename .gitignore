@@ -1,0 +1,15 @@
+# Build outputs
+build/
+dist/*.apk
+dist/*.idsig
+
+# Signing keystores (never commit private keys)
+*.jks
+*.keystore
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+local.properties

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">果滑助手</string>
+    <string name="service_label">果滑助手（红果短剧自动上滑）</string>
+    <string name="service_description">用于红果短剧追剧时自动识别播完/广告并模拟上滑，解放双手。仅读取当前播放页控件，不收集任何个人数据。</string>
+</resources>

@@ -1,0 +1,265 @@
+package com.hongguo.autoswipe;
+
+import android.graphics.Rect;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Focused ad & popup detector for Hongguo Short Drama (com.phoenix.read) — v2.0.
+ * Zero interference with normal episode playback; strictly detects:
+ * 1. Swipeable feed ads ("广告", "推广", "立即下载", "查看详情", "上滑继续观看", etc.)
+ * 2. Countdown / interstitial ads ("5s", "15秒后可跳过", "后可关闭", "领取奖励", etc.)
+ * 3. Safe skip / close / continue buttons (explicitly blacklisting download/install/detail clicks)
+ */
+public final class ScreenAnalyzer {
+
+    private static final Pattern COUNTDOWN_PATTERN = Pattern.compile("(\\d{1,2})\\s*(?:s|S|秒)(?:后|可|跳过|关闭|领取|领奖励|解锁)?");
+    private static final Pattern EPISODE_PATTERN = Pattern.compile("第\\s*(\\d+)\\s*集");
+
+    // Strong indicators that the current screen is an ad
+    private static final String[] AD_KEYWORDS = new String[]{
+            "广告", "推广", "广告详情", "立即下载", "点击下载", "免费下载",
+            "查看详情", "了解详情", "立即领取", "立即体验", "应用详情",
+            "下载应用", "打开快应用", "去看看", "赞助", "广告剩余",
+            "点击跳转", "跳转至", "去下载", "立即打开", "立即购买"
+    };
+
+    // Prompts explicitly telling user to swipe past an ad/card to continue watching
+    private static final String[] SWIPE_PROMPT_KEYWORDS = new String[]{
+            "上滑继续观看", "滑动继续观看", "上滑跳过", "上滑看下一集", "上滑继续看剧"
+    };
+
+    // Never click anything containing these words (prevent accidental ad installs/redirects)
+    private static final String[] DANGER_CLICK_KEYWORDS = new String[]{
+            "下载", "安装", "详情", "体验", "打开", "领取", "查看", "立即",
+            "购买", "拼团", "抢购", "领券", "预约", "跳转", "解锁", "去看看"
+    };
+
+    // Safe skip / close / dismiss button labels (when no countdown digits remain)
+    private static final String[] SAFE_SKIP_EXACT = new String[]{
+            "跳过", "跳过广告", "关闭", "关闭广告", "关闭视频",
+            "不再提示", "以后再说", "残忍离开", "继续观看", "继续看剧", "取消"
+    };
+
+    public static final class Snapshot {
+        public String packageName = "";
+        public int screenWidth;
+        public int screenHeight;
+
+        public int episodeNumber = -1;
+        public boolean hasDramaMarker = false;
+
+        public boolean isFeedAd = false;
+        public boolean isCountdownAd = false;
+        public boolean hasSwipePrompt = false;
+        public int countdownRemainingSec = -1;
+        public String adReason = "";
+
+        public Rect safeSkipClickBounds = null;
+        public String safeSkipLabel = "";
+
+        public int nodeCount = 0;
+        public final List<String> sampleTexts = new ArrayList<>();
+
+        public String toSummaryLine() {
+            StringBuilder sb = new StringBuilder();
+            if (isCountdownAd) {
+                sb.append("倒计时广告");
+                if (countdownRemainingSec > 0) sb.append("(").append(countdownRemainingSec).append("s)");
+                if (!adReason.isEmpty()) sb.append("[").append(adReason).append("]");
+            } else if (hasSwipePrompt) {
+                sb.append("上滑提示[").append(adReason).append("]");
+            } else if (isFeedAd) {
+                sb.append("信息流广告[").append(adReason).append("]");
+            } else {
+                sb.append("正常追剧");
+                if (episodeNumber > 0) sb.append(" 第").append(episodeNumber).append("集");
+            }
+            if (safeSkipClickBounds != null) {
+                sb.append(" [可点:").append(safeSkipLabel).append("]");
+            }
+            return sb.toString();
+        }
+    }
+
+    public static Snapshot analyze(AccessibilityNodeInfo root, int fallbackW, int fallbackH) {
+        Snapshot snap = new Snapshot();
+        if (root == null) {
+            snap.screenWidth = fallbackW;
+            snap.screenHeight = fallbackH;
+            return snap;
+        }
+
+        Rect rootRect = new Rect();
+        root.getBoundsInScreen(rootRect);
+        snap.screenWidth = rootRect.width() > 200 ? rootRect.width() : fallbackW;
+        snap.screenHeight = rootRect.height() > 200 ? rootRect.height() : fallbackH;
+
+        CharSequence pkg = root.getPackageName();
+        snap.packageName = pkg != null ? pkg.toString() : "";
+
+        walk(root, snap, 0);
+
+        boolean sawAdKeyword = !snap.adReason.isEmpty();
+        boolean sawCountdown = snap.countdownRemainingSec > 0;
+
+        if (sawCountdown) {
+            snap.isCountdownAd = true;
+            snap.isFeedAd = false;
+        } else if (snap.hasSwipePrompt) {
+            snap.isFeedAd = true;
+            snap.isCountdownAd = false;
+        } else if (sawAdKeyword) {
+            // If there's a safe top skip/close button and no normal drama marker, treat as interstitial ad
+            if (!snap.hasDramaMarker && snap.safeSkipClickBounds != null) {
+                snap.isCountdownAd = true;
+                snap.isFeedAd = false;
+            } else {
+                snap.isFeedAd = true;
+            }
+        }
+
+        return snap;
+    }
+
+    private static void walk(AccessibilityNodeInfo node, Snapshot snap, int depth) {
+        if (node == null || depth > 45 || snap.nodeCount > 2200) return;
+        snap.nodeCount++;
+
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+
+        // Prune entire off-screen ViewPager2 page subtrees so adjacent ad/drama pages never bleed in
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            if (!isRectInScreen(bounds, snap.screenWidth, snap.screenHeight)) {
+                return;
+            }
+        }
+
+        boolean inScreen = bounds.width() > 0 && bounds.height() > 0
+                && isRectInScreen(bounds, snap.screenWidth, snap.screenHeight);
+
+        String combined = getNodeLabel(node);
+
+        if (inScreen && !combined.isEmpty() && combined.length() <= 60) {
+            if (snap.sampleTexts.size() < 24 && !snap.sampleTexts.contains(combined)) {
+                snap.sampleTexts.add(combined);
+            }
+
+            // Drama episode marker
+            if (snap.episodeNumber < 0) {
+                Matcher em = EPISODE_PATTERN.matcher(combined);
+                if (em.find()) {
+                    try {
+                        snap.episodeNumber = Integer.parseInt(em.group(1));
+                        snap.hasDramaMarker = true;
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+            if (combined.equals("选集") || combined.equals("720P") || combined.equals("1080P")) {
+                snap.hasDramaMarker = true;
+            }
+
+            // Explicit swipe-to-continue prompt
+            if (!snap.hasSwipePrompt) {
+                for (String kw : SWIPE_PROMPT_KEYWORDS) {
+                    if (combined.contains(kw)) {
+                        snap.hasSwipePrompt = true;
+                        if (snap.adReason.isEmpty()) snap.adReason = combined;
+                        break;
+                    }
+                }
+            }
+
+            // Countdown ad indicators (e.g. "12s后可领取", "5秒后跳过", "8s", "广告剩余 10s")
+            Matcher cm = COUNTDOWN_PATTERN.matcher(combined);
+            if (cm.find()) {
+                boolean looksLikeAdCountdown = combined.contains("跳过")
+                        || combined.contains("关闭")
+                        || combined.contains("领取")
+                        || combined.contains("奖励")
+                        || combined.contains("广告")
+                        || combined.contains("解锁")
+                        || combined.matches("^\\d{1,2}\\s*[sS秒]$");
+                if (looksLikeAdCountdown) {
+                    try {
+                        int rem = Integer.parseInt(cm.group(1));
+                        if (rem > 0 && rem <= 90) {
+                            snap.countdownRemainingSec = Math.max(snap.countdownRemainingSec, rem);
+                            if (snap.adReason.isEmpty()) snap.adReason = combined;
+                        }
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+
+            // Ad keywords
+            if (snap.adReason.isEmpty()) {
+                for (String kw : AD_KEYWORDS) {
+                    if (combined.equals(kw) || (combined.length() <= 18 && combined.contains(kw))) {
+                        snap.adReason = combined;
+                        break;
+                    }
+                }
+            }
+
+            // Safe skip / close / continue button candidate
+            if (snap.safeSkipClickBounds == null && isSafeSkipText(combined)) {
+                boolean isUpperArea = bounds.top < snap.screenHeight * 0.38f;
+                boolean isDialogAction = combined.equals("残忍离开")
+                        || combined.equals("以后再说")
+                        || combined.equals("继续观看")
+                        || combined.equals("继续看剧")
+                        || combined.equals("不再提示");
+                if (isUpperArea || isDialogAction) {
+                    snap.safeSkipClickBounds = new Rect(bounds);
+                    snap.safeSkipLabel = combined;
+                }
+            }
+        }
+
+        int childCount = node.getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                walk(child, snap, depth + 1);
+                child.recycle();
+            }
+        }
+    }
+
+    private static boolean isRectInScreen(Rect r, int w, int h) {
+        return r.right > 0 && r.bottom > 0 && r.left < w && r.top < h;
+    }
+
+    private static String getNodeLabel(AccessibilityNodeInfo n) {
+        CharSequence t = n.getText();
+        if (t != null) {
+            String s = t.toString().trim();
+            if (!s.isEmpty()) return s;
+        }
+        CharSequence d = n.getContentDescription();
+        if (d != null) {
+            String s = d.toString().trim();
+            if (!s.isEmpty()) return s;
+        }
+        return "";
+    }
+
+    private static boolean isSafeSkipText(String s) {
+        if (s == null || s.isEmpty() || s.length() > 8) return false;
+        for (String bad : DANGER_CLICK_KEYWORDS) {
+            if (s.contains(bad)) return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isDigit(s.charAt(i))) return false;
+        }
+        for (String ok : SAFE_SKIP_EXACT) {
+            if (s.equals(ok)) return true;
+        }
+        return false;
+    }
+}
