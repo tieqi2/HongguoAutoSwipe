@@ -73,7 +73,7 @@ if (-not (Test-Path $keystore)) {
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 
-$outApk = Join-Path $projDir "dist\HongguoAutoSwipe_v2.0.apk"
+$outApk = Join-Path $projDir "dist\HongguoAutoSwipe_v2.1.apk"
 & "$bt\apksigner.bat" sign `
     --ks $keystore `
     --ks-key-alias $ksAlias `

@@ -25,18 +25,22 @@ public final class ScreenAnalyzer {
             "广告", "推广", "广告详情", "立即下载", "点击下载", "免费下载",
             "查看详情", "了解详情", "立即领取", "立即体验", "应用详情",
             "下载应用", "打开快应用", "去看看", "赞助", "广告剩余",
-            "点击跳转", "跳转至", "去下载", "立即打开", "立即购买"
+            "点击跳转", "跳转至", "去下载", "立即打开", "立即购买",
+            "点击进入直播间", "进入直播间", "直播中", "讲解中", "小黄车",
+            "去抢购", "立即抢购"
     };
 
     // Prompts explicitly telling user to swipe past an ad/card to continue watching
     private static final String[] SWIPE_PROMPT_KEYWORDS = new String[]{
-            "上滑继续观看", "滑动继续观看", "上滑跳过", "上滑看下一集", "上滑继续看剧"
+            "上滑继续看短剧", "上滑继续观看", "滑动继续观看", "上滑跳过",
+            "上滑看下一集", "上滑继续看剧", "上滑继续"
     };
 
     // Never click anything containing these words (prevent accidental ad installs/redirects)
     private static final String[] DANGER_CLICK_KEYWORDS = new String[]{
             "下载", "安装", "详情", "体验", "打开", "领取", "查看", "立即",
-            "购买", "拼团", "抢购", "领券", "预约", "跳转", "解锁", "去看看"
+            "购买", "拼团", "抢购", "领券", "预约", "跳转", "解锁", "去看看",
+            "直播间", "小黄车"
     };
 
     // Safe skip / close / dismiss button labels (when no countdown digits remain)
@@ -143,7 +147,22 @@ public final class ScreenAnalyzer {
         boolean inScreen = bounds.width() > 0 && bounds.height() > 0
                 && isRectInScreen(bounds, snap.screenWidth, snap.screenHeight);
 
+        String cls = node.getClassName() != null ? node.getClassName().toString() : "";
+        String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
         String combined = getNodeLabel(node);
+
+        // Structural detection for Canvas/Lynx-rendered live-stream & card ads (no TextView nodes)
+        if (inScreen && snap.adReason.isEmpty()) {
+            if (cls.contains("LivePlayerView")
+                    || cls.contains("livesdkapi")
+                    || viewId.endsWith(":id/ttlive_player_render_view")) {
+                snap.adReason = "直播广告";
+            } else if ((cls.contains("LynxCardView") || cls.contains("WrapperBulletView"))
+                    && bounds.width() >= snap.screenWidth * 0.60f
+                    && bounds.height() >= snap.screenHeight * 0.60f) {
+                snap.adReason = "卡片广告";
+            }
+        }
 
         if (inScreen && !combined.isEmpty() && combined.length() <= 60) {
             if (snap.sampleTexts.size() < 24 && !snap.sampleTexts.contains(combined)) {

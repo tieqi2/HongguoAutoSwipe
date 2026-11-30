@@ -154,7 +154,7 @@ public final class AutoSwipeService extends AccessibilityService {
         if (prefs.isShowFloating()) {
             floatingPanel.show();
         }
-        addLog("无障碍服务已连接 (v2.0 专注划广告模式)");
+        addLog("无障碍服务已连接 (v2.1 专注划广告+直播卡片识别)");
         handler.removeCallbacks(tickRunnable);
         handler.postDelayed(tickRunnable, 400L);
     }
@@ -489,13 +489,18 @@ public final class AutoSwipeService extends AccessibilityService {
     public void performHumanSwipeUp() {
         int w = getEffectiveWidth();
         int h = getEffectiveHeight();
+        boolean isLandscape = w > h;
 
-        float startX = w * (0.44f + random.nextFloat() * 0.14f);
-        float endX = startX + (random.nextFloat() - 0.5f) * (w * 0.08f);
-        float startY = h * (0.74f + random.nextFloat() * 0.08f);
-        float endY = h * (0.16f + random.nextFloat() * 0.08f);
+        // In landscape, swipe along the clean right-side margin (70%-78%) to avoid tapping
+        // center buttons like "点击进入直播间"; in portrait use center-middle (44%-58%).
+        float startX = isLandscape
+                ? w * (0.70f + random.nextFloat() * 0.08f)
+                : w * (0.44f + random.nextFloat() * 0.14f);
+        float endX = startX + (random.nextFloat() - 0.5f) * (w * 0.06f);
+        float startY = h * (0.76f + random.nextFloat() * 0.07f);
+        float endY = h * (0.18f + random.nextFloat() * 0.07f);
 
-        float ctrlX = (startX + endX) * 0.5f + (random.nextFloat() - 0.5f) * (w * 0.07f);
+        float ctrlX = (startX + endX) * 0.5f + (random.nextFloat() - 0.5f) * (w * 0.05f);
         float ctrlY = (startY + endY) * 0.5f;
 
         Path path = new Path();
