@@ -86,14 +86,14 @@ public final class MainActivity extends Activity {
 
         // Header
         TextView title = new TextView(this);
-        title.setText("果滑助手 v2.1");
+        title.setText("果滑助手 v2.2.1");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("红果短剧自动划广告 · 看剧零打扰 + 半透明小圆点");
+        subtitle.setText("横竖屏划广告避开热区 · 误入详情页自动返回一次");
         subtitle.setTextColor(Color.parseColor("#9CA3AF"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams subLp = lpMatchWrap();
@@ -496,7 +496,7 @@ public final class MainActivity extends Activity {
         styleModeBtn(btnModeTimer, !adOnly);
 
         tvModeDesc.setText(adOnly
-                ? "正常播放剧集时不触碰屏幕（由红果自然连播下一集），仅在出现信息流广告或倒计时广告时自动划走/关闭。"
+                ? "信息流广告默认识别即划，仍在广告页时每 1 秒重试。倒计时广告结束后处理，回到正片就停止上划。"
                 : "每隔固定秒数自动拟人上滑一次（适合非连播场景）。");
         timerIntervalSection.setVisibility(adOnly ? View.GONE : View.VISIBLE);
 

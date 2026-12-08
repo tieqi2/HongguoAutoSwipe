@@ -14,7 +14,7 @@ public final class Prefs {
 
     private static final String KEY_MODE = "mode";
     private static final String KEY_INTERVAL_SEC = "interval_sec";
-    private static final String KEY_FEED_AD_WAIT_SEC = "feed_ad_wait_sec_v2";
+    private static final String KEY_FEED_AD_WAIT_SEC = "feed_ad_wait_sec_v22";
     private static final String KEY_AUTO_COLLAPSE_ORB = "auto_collapse_orb";
     private static final String KEY_AUTO_CLICK_SKIP = "auto_click_skip";
     private static final String KEY_ONLY_HONGGUO = "only_hongguo";
@@ -37,8 +37,8 @@ public final class Prefs {
     public int getIntervalSec() { return sp.getInt(KEY_INTERVAL_SEC, 90); }
     public void setIntervalSec(int sec) { sp.edit().putInt(KEY_INTERVAL_SEC, Math.max(5, Math.min(300, sec))).apply(); }
 
-    /** Seconds to wait before swiping past a feed ad (default 1s; 0s = instant). */
-    public int getFeedAdWaitSec() { return sp.getInt(KEY_FEED_AD_WAIT_SEC, 1); }
+    /** Seconds to wait before the first feed ad swipe (0s = instant). */
+    public int getFeedAdWaitSec() { return sp.getInt(KEY_FEED_AD_WAIT_SEC, 0); }
     public void setFeedAdWaitSec(int sec) { sp.edit().putInt(KEY_FEED_AD_WAIT_SEC, Math.max(0, Math.min(15, sec))).apply(); }
 
     public boolean isAutoCollapseOrb() { return sp.getBoolean(KEY_AUTO_COLLAPSE_ORB, true); }

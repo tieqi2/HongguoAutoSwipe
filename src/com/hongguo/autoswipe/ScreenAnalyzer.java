@@ -68,6 +68,7 @@ public final class ScreenAnalyzer {
 
         public int nodeCount = 0;
         public final List<String> sampleTexts = new ArrayList<>();
+        public final List<Rect> avoidRects = new ArrayList<>();
 
         public String toSummaryLine() {
             StringBuilder sb = new StringBuilder();
@@ -109,7 +110,8 @@ public final class ScreenAnalyzer {
         walk(root, snap, 0);
 
         boolean sawAdKeyword = !snap.adReason.isEmpty();
-        boolean sawCountdown = snap.countdownRemainingSec > 0;
+        boolean sawCountdown = snap.countdownRemainingSec > 0
+                || (snap.countdownRemainingSec == 0 && sawAdKeyword);
 
         if (sawCountdown) {
             snap.isCountdownAd = true;
@@ -150,6 +152,15 @@ public final class ScreenAnalyzer {
         String cls = node.getClassName() != null ? node.getClassName().toString() : "";
         String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
         String combined = getNodeLabel(node);
+
+        if (inScreen && snap.avoidRects.size() < 60 && bounds.width() >= 16 && bounds.height() >= 16) {
+            double areaRatio = ((double) bounds.width() * bounds.height())
+                    / Math.max(1.0, (double) snap.screenWidth * snap.screenHeight);
+            if ((areaRatio <= 0.45 || bounds.height() <= snap.screenHeight * 0.35f)
+                    && (node.isClickable() || containsDangerKeyword(combined))) {
+                snap.avoidRects.add(new Rect(bounds));
+            }
+        }
 
         // Structural detection for Canvas/Lynx-rendered live-stream & card ads (no TextView nodes)
         if (inScreen && snap.adReason.isEmpty()) {
@@ -197,19 +208,19 @@ public final class ScreenAnalyzer {
             // Countdown ad indicators (e.g. "12s后可领取", "5秒后跳过", "8s", "广告剩余 10s")
             Matcher cm = COUNTDOWN_PATTERN.matcher(combined);
             if (cm.find()) {
-                boolean looksLikeAdCountdown = combined.contains("跳过")
+                boolean hasAdContext = combined.contains("跳过")
                         || combined.contains("关闭")
                         || combined.contains("领取")
                         || combined.contains("奖励")
                         || combined.contains("广告")
-                        || combined.contains("解锁")
-                        || combined.matches("^\\d{1,2}\\s*[sS秒]$");
-                if (looksLikeAdCountdown) {
+                        || combined.contains("解锁");
+                if (hasAdContext || combined.matches("^\\d{1,2}\\s*[sS秒]$")) {
                     try {
                         int rem = Integer.parseInt(cm.group(1));
-                        if (rem > 0 && rem <= 90) {
+                        if (rem >= 0 && rem <= 90) {
                             snap.countdownRemainingSec = Math.max(snap.countdownRemainingSec, rem);
-                            if (snap.adReason.isEmpty()) snap.adReason = combined;
+                            // A bare "0s" can also be the end of an episode.
+                            if ((rem > 0 || hasAdContext) && snap.adReason.isEmpty()) snap.adReason = combined;
                         }
                     } catch (NumberFormatException ignored) {}
                 }
@@ -244,8 +255,11 @@ public final class ScreenAnalyzer {
         for (int i = 0; i < childCount; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                walk(child, snap, depth + 1);
-                child.recycle();
+                try {
+                    walk(child, snap, depth + 1);
+                } finally {
+                    child.recycle();
+                }
             }
         }
     }
@@ -268,11 +282,16 @@ public final class ScreenAnalyzer {
         return "";
     }
 
-    private static boolean isSafeSkipText(String s) {
-        if (s == null || s.isEmpty() || s.length() > 8) return false;
+    private static boolean containsDangerKeyword(String s) {
+        if (s == null || s.isEmpty()) return false;
         for (String bad : DANGER_CLICK_KEYWORDS) {
-            if (s.contains(bad)) return false;
+            if (s.contains(bad)) return true;
         }
+        return false;
+    }
+
+    private static boolean isSafeSkipText(String s) {
+        if (s == null || s.isEmpty() || s.length() > 8 || containsDangerKeyword(s)) return false;
         for (int i = 0; i < s.length(); i++) {
             if (Character.isDigit(s.charAt(i))) return false;
         }
