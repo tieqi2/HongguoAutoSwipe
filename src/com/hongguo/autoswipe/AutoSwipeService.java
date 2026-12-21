@@ -52,6 +52,7 @@ public final class AutoSwipeService extends AccessibilityService {
     private long lastSwipeMs = 0L;
     private long lastClickSkipMs = 0L;
     private long feedAdFirstSeenMs = 0L;
+    private long canvasAdFirstSeenMs = 0L;
     private int feedAdSwipeAttempts = 0;
     private long countdownClearedAtMs = 0L;
     private boolean wasInCountdownAd = false;
@@ -77,6 +78,7 @@ public final class AutoSwipeService extends AccessibilityService {
     private static final long TICK_ACTIVE_MS = 250L;
     private static final long TICK_IDLE_MS = 850L;
     private static final long AD_SWIPE_COOLDOWN_MS = 1000L;
+    private static final long CANVAS_AD_CONFIRM_MS = 600L;
     private static final long TIMER_SWIPE_COOLDOWN_MS = 1500L;
     private static final long LANDING_WINDOW_MS = 2500L;
 
@@ -179,7 +181,7 @@ public final class AutoSwipeService extends AccessibilityService {
         if (prefs.isShowFloating()) {
             floatingPanel.show();
         }
-        addLog("无障碍服务已连接 (v2.2.1 专注划广告)");
+        addLog("无障碍服务已连接 (v2.3.0 专注划广告+小游戏/自绘卡片识别)");
         handler.removeCallbacks(tickRunnable);
         handler.postDelayed(tickRunnable, 400L);
     }
@@ -315,6 +317,7 @@ public final class AutoSwipeService extends AccessibilityService {
 
     private void resetTransientAdState() {
         feedAdFirstSeenMs = 0L;
+        canvasAdFirstSeenMs = 0L;
         feedAdSwipeAttempts = 0;
         wasInCountdownAd = false;
         countdownClearedAtMs = 0L;
@@ -595,13 +598,27 @@ public final class AutoSwipeService extends AccessibilityService {
                 return;
             }
 
-            // 2. Feed Ad or "上滑继续观看" prompt
+            // 2. Feed Ad, Lynx/Canvas Game Ad, or "上滑继续看短剧" prompt
             if (snap.isFeedAd || snap.hasSwipePrompt) {
                 wasInCountdownAd = false;
                 countdownClearedAtMs = 0L;
+                if (snap.isCanvasCardAd) {
+                    if (canvasAdFirstSeenMs == 0L) {
+                        canvasAdFirstSeenMs = now;
+                    }
+                    // Brief stability check (600ms) so transient blank/loading frames never false-trigger
+                    if (now - canvasAdFirstSeenMs < CANVAS_AD_CONFIRM_MS) {
+                        updateFloating(Color.parseColor("#F59E0B"), "确认广告", "广",
+                                "检测到自绘卡片(" + snap.toStructMetrics() + ")");
+                        return;
+                    }
+                } else {
+                    canvasAdFirstSeenMs = 0L;
+                }
                 if (feedAdFirstSeenMs == 0L) {
                     feedAdFirstSeenMs = now;
-                    addLog("识别到广告: " + snap.adReason + " (样本: " + lastSampleTexts + ")");
+                    addLog("识别到广告: " + snap.adReason + " (" + snap.toStructMetrics()
+                            + (lastSampleTexts.isEmpty() ? "" : (", 样本: " + lastSampleTexts)) + ")");
                 }
                 long adElapsedMs = now - feedAdFirstSeenMs;
                 long adWaitMs = prefs.getFeedAdWaitSec() * 1000L;
@@ -621,6 +638,7 @@ public final class AutoSwipeService extends AccessibilityService {
                 updateFloating(Color.parseColor("#F59E0B"), status, "↑", lastSummaryLine);
                 return;
             }
+            canvasAdFirstSeenMs = 0L;
 
             if (wasInCountdownAd || feedAdFirstSeenMs != 0L) {
                 addLog("已回到正片播放");

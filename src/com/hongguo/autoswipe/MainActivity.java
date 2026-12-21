@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
 
         // Header
         TextView title = new TextView(this);
-        title.setText("果滑助手 v2.2.1");
+        title.setText("果滑助手 v2.3.0");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
         title.setTypeface(Typeface.DEFAULT_BOLD);

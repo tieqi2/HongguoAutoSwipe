@@ -9,11 +9,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Focused ad & popup detector for Hongguo Short Drama (com.phoenix.read) — v2.0.
+ * Focused ad & popup detector for Hongguo Short Drama (com.phoenix.read) — v2.3.0.
  * Zero interference with normal episode playback; strictly detects:
- * 1. Swipeable feed ads ("广告", "推广", "立即下载", "查看详情", "上滑继续观看", etc.)
+ * 1. Swipeable feed ads ("广告", "推广", "立即下载", "点击进入直播间", "点击进入游戏", "上滑继续看短剧", etc.)
  * 2. Countdown / interstitial ads ("5s", "15秒后可跳过", "后可关闭", "领取奖励", etc.)
- * 3. Safe skip / close / continue buttons (explicitly blacklisting download/install/detail clicks)
+ * 3. Live-stream & bullet ad cards (ttlive_player_render_view / LivePlayerView)
+ * 4. Universal Lynx/Canvas self-drawn ad cards (mini-game, playable, live, e-commerce cards rendered
+ *    inside ViewPager2's RecyclerView with 0 TextViews, 0 texts, 0 SeekBars, 0 clickable controls,
+ *    compact node tree, and TextureView / deep full-screen FrameLayout wrapper chain).
+ * 5. Safe skip / close / continue buttons + avoidRects for swipe lane safety.
  */
 public final class ScreenAnalyzer {
 
@@ -27,7 +31,8 @@ public final class ScreenAnalyzer {
             "下载应用", "打开快应用", "去看看", "赞助", "广告剩余",
             "点击跳转", "跳转至", "去下载", "立即打开", "立即购买",
             "点击进入直播间", "进入直播间", "直播中", "讲解中", "小黄车",
-            "去抢购", "立即抢购"
+            "去抢购", "立即抢购",
+            "点击进入游戏", "进入游戏", "立即试玩", "开始试玩", "点击试玩", "免费试玩", "立即玩"
     };
 
     // Prompts explicitly telling user to swipe past an ad/card to continue watching
@@ -40,7 +45,7 @@ public final class ScreenAnalyzer {
     private static final String[] DANGER_CLICK_KEYWORDS = new String[]{
             "下载", "安装", "详情", "体验", "打开", "领取", "查看", "立即",
             "购买", "拼团", "抢购", "领券", "预约", "跳转", "解锁", "去看看",
-            "直播间", "小黄车"
+            "直播间", "小黄车", "进入游戏", "试玩"
     };
 
     // Safe skip / close / dismiss button labels (when no countdown digits remain)
@@ -56,8 +61,18 @@ public final class ScreenAnalyzer {
 
         public int episodeNumber = -1;
         public boolean hasDramaMarker = false;
+        public boolean hasSeekBar = false;
+        public int textViewCount = 0;
+
+        // Structural fingerprint for ViewPager2's active page (detects Canvas/Lynx game & live ads)
+        public boolean hasFullScreenPager = false;
+        public int pagerNodeCount = 0;
+        public int pagerClickableCount = 0;
+        public boolean pagerHasMediaSurface = false;
+        public int pagerMaxFullFrameChain = 0;
 
         public boolean isFeedAd = false;
+        public boolean isCanvasCardAd = false;
         public boolean isCountdownAd = false;
         public boolean hasSwipePrompt = false;
         public int countdownRemainingSec = -1;
@@ -78,6 +93,8 @@ public final class ScreenAnalyzer {
                 if (!adReason.isEmpty()) sb.append("[").append(adReason).append("]");
             } else if (hasSwipePrompt) {
                 sb.append("上滑提示[").append(adReason).append("]");
+            } else if (isCanvasCardAd) {
+                sb.append("自绘卡片广告[").append(adReason).append("]");
             } else if (isFeedAd) {
                 sb.append("信息流广告[").append(adReason).append("]");
             } else {
@@ -88,6 +105,12 @@ public final class ScreenAnalyzer {
                 sb.append(" [可点:").append(safeSkipLabel).append("]");
             }
             return sb.toString();
+        }
+
+        public String toStructMetrics() {
+            return "n=" + nodeCount + ",rv=" + pagerNodeCount + ",tv=" + textViewCount
+                    + ",clk=" + pagerClickableCount + ",chain=" + pagerMaxFullFrameChain
+                    + ",media=" + pagerHasMediaSurface;
         }
     }
 
@@ -107,7 +130,7 @@ public final class ScreenAnalyzer {
         CharSequence pkg = root.getPackageName();
         snap.packageName = pkg != null ? pkg.toString() : "";
 
-        walk(root, snap, 0);
+        walk(root, snap, 0, false, 0);
 
         boolean sawAdKeyword = !snap.adReason.isEmpty();
         boolean sawCountdown = snap.countdownRemainingSec > 0
@@ -127,12 +150,34 @@ public final class ScreenAnalyzer {
             } else {
                 snap.isFeedAd = true;
             }
+        } else if (isLynxCanvasCardAd(snap)) {
+            snap.isCanvasCardAd = true;
+            snap.isFeedAd = true;
+            snap.adReason = "游戏/互动卡片广告";
         }
 
         return snap;
     }
 
-    private static void walk(AccessibilityNodeInfo node, Snapshot snap, int depth) {
+    /**
+     * Detects self-drawn Lynx/Canvas ad cards (e.g. mini-games like "魔塔勇士", playable ads,
+     * live-stream promos) embedded in Hongguo's ViewPager2 player.
+     * Normal drama episodes ALWAYS have either visible TextViews/drama markers/SeekBars
+     * or 100+ nodes & clickable controls, whereas Lynx ad cards have 0 TextViews, 0 texts,
+     * 0 SeekBars, 0 clickable controls inside RecyclerView, and a compact TextureView/FrameLayout tree.
+     */
+    private static boolean isLynxCanvasCardAd(Snapshot snap) {
+        if (!snap.hasFullScreenPager) return false;
+        if (!snap.sampleTexts.isEmpty()) return false;
+        if (snap.textViewCount > 0 || snap.hasSeekBar || snap.hasDramaMarker) return false;
+        if (snap.pagerClickableCount > 0) return false;
+        if (snap.pagerNodeCount < 6 || snap.pagerNodeCount > 65) return false;
+        if (snap.nodeCount > 95) return false;
+        return snap.pagerHasMediaSurface || snap.pagerMaxFullFrameChain >= 4;
+    }
+
+    private static void walk(AccessibilityNodeInfo node, Snapshot snap, int depth,
+                             boolean insidePager, int fullFrameChain) {
         if (node == null || depth > 45 || snap.nodeCount > 2200) return;
         snap.nodeCount++;
 
@@ -153,25 +198,64 @@ public final class ScreenAnalyzer {
         String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
         String combined = getNodeLabel(node);
 
-        if (inScreen && snap.avoidRects.size() < 60 && bounds.width() >= 16 && bounds.height() >= 16) {
-            double areaRatio = ((double) bounds.width() * bounds.height())
-                    / Math.max(1.0, (double) snap.screenWidth * snap.screenHeight);
-            if ((areaRatio <= 0.45 || bounds.height() <= snap.screenHeight * 0.35f)
-                    && (node.isClickable() || containsDangerKeyword(combined))) {
-                snap.avoidRects.add(new Rect(bounds));
-            }
-        }
+        boolean isFullish = inScreen
+                && bounds.width() >= snap.screenWidth * 0.85f
+                && bounds.height() >= snap.screenHeight * 0.78f;
 
-        // Structural detection for Canvas/Lynx-rendered live-stream & card ads (no TextView nodes)
-        if (inScreen && snap.adReason.isEmpty()) {
-            if (cls.contains("LivePlayerView")
-                    || cls.contains("livesdkapi")
-                    || viewId.endsWith(":id/ttlive_player_render_view")) {
-                snap.adReason = "直播广告";
-            } else if ((cls.contains("LynxCardView") || cls.contains("WrapperBulletView"))
-                    && bounds.width() >= snap.screenWidth * 0.60f
-                    && bounds.height() >= snap.screenHeight * 0.60f) {
-                snap.adReason = "卡片广告";
+        boolean nowInsidePager = insidePager;
+        int nextFrameChain = fullFrameChain;
+
+        if (inScreen) {
+            if (!insidePager && isFullish && cls.contains("RecyclerView")) {
+                snap.hasFullScreenPager = true;
+                nowInsidePager = true;
+                nextFrameChain = 0;
+            } else if (insidePager) {
+                snap.pagerNodeCount++;
+                if (node.isClickable()) {
+                    snap.pagerClickableCount++;
+                }
+                if (cls.contains("TextureView") || cls.contains("SurfaceView")
+                        || cls.contains("WebView") || cls.contains("ImageView")) {
+                    snap.pagerHasMediaSurface = true;
+                }
+                if (isFullish && cls.endsWith("FrameLayout")) {
+                    nextFrameChain = fullFrameChain + 1;
+                    if (nextFrameChain > snap.pagerMaxFullFrameChain) {
+                        snap.pagerMaxFullFrameChain = nextFrameChain;
+                    }
+                } else {
+                    nextFrameChain = 0;
+                }
+            }
+
+            if (cls.contains("TextView")) {
+                snap.textViewCount++;
+            }
+            if (cls.contains("SeekBar")) {
+                snap.hasSeekBar = true;
+            }
+
+            if (snap.avoidRects.size() < 60 && bounds.width() >= 16 && bounds.height() >= 16) {
+                double areaRatio = ((double) bounds.width() * bounds.height())
+                        / Math.max(1.0, (double) snap.screenWidth * snap.screenHeight);
+                if ((areaRatio <= 0.45 || bounds.height() <= snap.screenHeight * 0.35f)
+                        && (node.isClickable() || containsDangerKeyword(combined))) {
+                    snap.avoidRects.add(new Rect(bounds));
+                }
+            }
+
+            // Direct resource/class detection for live-stream & bullet ad containers
+            if (snap.adReason.isEmpty()) {
+                if (cls.contains("LivePlayerView")
+                        || cls.contains("livesdkapi")
+                        || viewId.endsWith(":id/ttlive_player_render_view")) {
+                    snap.adReason = "直播广告";
+                } else if ((cls.contains("LynxCardView") || cls.contains("WrapperBulletView"))
+                        && bounds.width() >= snap.screenWidth * 0.60f
+                        && bounds.height() >= snap.screenHeight * 0.60f) {
+                    snap.adReason = "卡片广告";
+                }
             }
         }
 
@@ -256,7 +340,7 @@ public final class ScreenAnalyzer {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
                 try {
-                    walk(child, snap, depth + 1);
+                    walk(child, snap, depth + 1, nowInsidePager, nextFrameChain);
                 } finally {
                     child.recycle();
                 }
