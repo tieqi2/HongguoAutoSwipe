@@ -79,6 +79,7 @@ public final class AutoSwipeService extends AccessibilityService {
     private static final long TICK_ACTIVE_MS = 250L;
     private static final long TICK_IDLE_MS = 850L;
     private static final long AD_SWIPE_COOLDOWN_MS = 1000L;
+    private static final long FEED_AD_CONFIRM_MS = 450L;
     private static final long CANVAS_AD_CONFIRM_MS = 1000L;
     private static final long TIMER_SWIPE_COOLDOWN_MS = 1500L;
     private static final long LANDING_WINDOW_MS = 2500L;
@@ -183,7 +184,7 @@ public final class AutoSwipeService extends AccessibilityService {
             floatingPanel.show();
         }
         restoreSavedLogs();
-        addLog("无障碍服务已连接 (v2.3.3 防正片误划+游戏/直播广告识别)");
+        addLog("无障碍服务已连接 (v2.3.4 单活页防串页+两帧防抖)");
         handler.removeCallbacks(tickRunnable);
         handler.postDelayed(tickRunnable, 400L);
     }
@@ -631,10 +632,14 @@ public final class AutoSwipeService extends AccessibilityService {
                             + (lastSampleTexts.isEmpty() ? "" : (", 样本: " + lastSampleTexts)) + ")");
                 }
                 long adElapsedMs = now - feedAdFirstSeenMs;
-                long adWaitMs = prefs.getFeedAdWaitSec() * 1000L;
+                // Require at least 450ms (2 consecutive ticks) stability even when user sets 0s wait,
+                // eliminating single-frame recycler/teardown ghost false swipes!
+                long adWaitMs = Math.max(FEED_AD_CONFIRM_MS, prefs.getFeedAdWaitSec() * 1000L);
                 if (feedAdSwipeAttempts == 0 && adElapsedMs < adWaitMs) {
                     long remainSec = (adWaitMs - adElapsedMs + 999L) / 1000L;
-                    updateFloating(Color.parseColor("#F59E0B"), "广告 " + remainSec + "s", "广" + remainSec, lastSummaryLine);
+                    updateFloating(Color.parseColor("#F59E0B"),
+                            prefs.getFeedAdWaitSec() == 0 ? "确认广告" : ("广告 " + remainSec + "s"),
+                            "广" + remainSec, lastSummaryLine);
                     return;
                 }
                 if (!coolingDown) {

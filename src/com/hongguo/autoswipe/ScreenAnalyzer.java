@@ -76,6 +76,7 @@ public final class ScreenAnalyzer {
         public int pagerClickableCount = 0;
         public boolean pagerHasRealMediaSurface = false;
         public boolean pagerHasRelativeLayout = false;
+        public boolean pagerHasLivePlayerView = false;
         public int pagerMaxFullFrameChain = 0;
 
         public boolean isFeedAd = false;
@@ -145,6 +146,13 @@ public final class ScreenAnalyzer {
         if (snap.adReason.isEmpty() && !snap.softAdCandidate.isEmpty()
                 && !snap.hasDramaMarker && !snap.hasSeekBar) {
             snap.adReason = snap.softAdCandidate;
+        }
+
+        // Only promote LivePlayerView structural match when the active page is NOT a normal drama episode
+        // (normal drama episodes always have RelativeLayout / drama markers / SeekBar; Lynx live ads have rl=false).
+        if (snap.adReason.isEmpty() && snap.pagerHasLivePlayerView
+                && !snap.pagerHasRelativeLayout && !snap.hasDramaMarker && !snap.hasSeekBar) {
+            snap.adReason = "直播广告";
         }
 
         boolean sawAdKeyword = !snap.adReason.isEmpty();
@@ -273,16 +281,17 @@ public final class ScreenAnalyzer {
             }
 
             // Direct resource/class detection for live-stream & bullet ad containers
-            if (snap.adReason.isEmpty()) {
-                if (cls.contains("LivePlayerView")
-                        || cls.contains("livesdkapi")
-                        || viewId.endsWith(":id/ttlive_player_render_view")) {
-                    snap.adReason = "直播广告";
-                } else if ((cls.contains("LynxCardView") || cls.contains("WrapperBulletView"))
-                        && bounds.width() >= snap.screenWidth * 0.60f
-                        && bounds.height() >= snap.screenHeight * 0.60f) {
-                    snap.adReason = "卡片广告";
-                }
+            // Record large live player view; final promotion happens in analyze() only when rl=false & no drama markers.
+            if ((cls.contains("LivePlayerView")
+                    || cls.contains("livesdkapi")
+                    || viewId.endsWith(":id/ttlive_player_render_view"))
+                    && bounds.height() >= snap.screenHeight * 0.55f) {
+                snap.pagerHasLivePlayerView = true;
+            } else if (snap.adReason.isEmpty()
+                    && (cls.contains("LynxCardView") || cls.contains("WrapperBulletView"))
+                    && bounds.width() >= snap.screenWidth * 0.60f
+                    && bounds.height() >= snap.screenHeight * 0.60f) {
+                snap.adReason = "卡片广告";
             }
         }
 
@@ -372,6 +381,41 @@ public final class ScreenAnalyzer {
         }
 
         int childCount = node.getChildCount();
+        // When entering the full-screen ViewPager2 RecyclerView, ONLY walk the single active page
+        // child with the largest visible intersection area. This completely isolates the current
+        // episode from recycled/previous/next off-screen live-ad or drama sibling pages!
+        if (!insidePager && nowInsidePager && childCount > 1) {
+            AccessibilityNodeInfo bestChild = null;
+            long bestScore = -1L;
+            long clipArea = Math.max(1L, (long) childClip.width() * childClip.height());
+            for (int i = 0; i < childCount; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) continue;
+                Rect cb = new Rect();
+                child.getBoundsInScreen(cb);
+                Rect inter = new Rect(childClip);
+                long area = inter.intersect(cb) ? (long) inter.width() * inter.height() : 0L;
+                // Prefer visible-to-user children covering at least 50% of the pager
+                boolean visible = child.isVisibleToUser();
+                long score = area + (visible && area >= clipArea / 2 ? clipArea * 2L : 0L);
+                if (area >= clipArea / 2 && score >= bestScore) {
+                    if (bestChild != null) bestChild.recycle();
+                    bestChild = child;
+                    bestScore = score;
+                } else {
+                    child.recycle();
+                }
+            }
+            if (bestChild != null) {
+                try {
+                    walk(bestChild, snap, depth + 1, true, nextFrameChain, childClip);
+                } finally {
+                    bestChild.recycle();
+                }
+            }
+            return;
+        }
+
         for (int i = 0; i < childCount; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {

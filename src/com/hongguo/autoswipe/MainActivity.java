@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
 
         // Header
         TextView title = new TextView(this);
-        title.setText("果滑助手 v2.3.3");
+        title.setText("果滑助手 v2.3.4");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -514,7 +514,10 @@ public final class MainActivity extends Activity {
         if (svc != null) {
             tvDiagnostic.setText(svc.getDiagnosticDump());
         } else {
-            tvDiagnostic.setText("无障碍服务未连接，开启后这里会实时显示广告识别与处理日志。");
+            String saved = prefs.getSavedLogs();
+            tvDiagnostic.setText(saved.isEmpty()
+                    ? "无障碍服务未连接，开启后这里会实时显示广告识别与处理日志。"
+                    : "无障碍服务未连接\n--- 历史记录 ---\n" + saved);
         }
     }
 
