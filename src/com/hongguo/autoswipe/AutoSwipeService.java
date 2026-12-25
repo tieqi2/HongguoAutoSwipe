@@ -72,13 +72,14 @@ public final class AutoSwipeService extends AccessibilityService {
     private boolean inMisclickedLandingPage = false;
     private boolean autoBackUsedForLastSwipe = false;
     private long lastAutoBackMs = 0L;
+    private boolean loggedStartDiag = false;
     private String lastSummaryLine = "等待进入红果短剧";
     private String lastSampleTexts = "";
 
     private static final long TICK_ACTIVE_MS = 250L;
     private static final long TICK_IDLE_MS = 850L;
     private static final long AD_SWIPE_COOLDOWN_MS = 1000L;
-    private static final long CANVAS_AD_CONFIRM_MS = 600L;
+    private static final long CANVAS_AD_CONFIRM_MS = 1000L;
     private static final long TIMER_SWIPE_COOLDOWN_MS = 1500L;
     private static final long LANDING_WINDOW_MS = 2500L;
 
@@ -181,7 +182,8 @@ public final class AutoSwipeService extends AccessibilityService {
         if (prefs.isShowFloating()) {
             floatingPanel.show();
         }
-        addLog("无障碍服务已连接 (v2.3.0 专注划广告+小游戏/自绘卡片识别)");
+        restoreSavedLogs();
+        addLog("无障碍服务已连接 (v2.3.3 防正片误划+游戏/直播广告识别)");
         handler.removeCallbacks(tickRunnable);
         handler.postDelayed(tickRunnable, 400L);
     }
@@ -266,6 +268,7 @@ public final class AutoSwipeService extends AccessibilityService {
             runningStartMs = SystemClock.elapsedRealtime();
             timerCycleStartMs = runningStartMs;
             currentJitterSec = computeJitter();
+            loggedStartDiag = false;
             handler.removeCallbacks(tickRunnable);
             handler.post(tickRunnable);
             addLog("开始守护 (" + (prefs.getMode() == Prefs.MODE_AD_ONLY ? "专注划广告" : "纯定时上滑") + ")");
@@ -557,6 +560,13 @@ public final class AutoSwipeService extends AccessibilityService {
         // === MODE 0 (DEFAULT): AD-ONLY GUARD ===
         // Never touch screen during normal drama playback; only act when ads or blocking popups appear.
         if (snap != null) {
+            if (!loggedStartDiag) {
+                loggedStartDiag = true;
+                Log.i(TAG, "首帧快照: pager=" + snap.hasFullScreenPager + " seek=" + snap.hasSeekBar
+                        + " drama=" + snap.hasDramaMarker + " " + snap.toStructMetrics()
+                        + " ad=" + snap.isFeedAd + "/" + snap.isCanvasCardAd
+                        + " texts=" + snap.sampleTexts);
+            }
             // 1. Countdown / Interstitial Ad
             // After the digits disappear, the ad may retain just its label or skip button.
             boolean countdownStillVisible = wasInCountdownAd && !snap.hasDramaMarker && !snap.hasSwipePrompt
@@ -775,14 +785,36 @@ public final class AutoSwipeService extends AccessibilityService {
         return dm;
     }
 
+    private void restoreSavedLogs() {
+        String saved = prefs.getSavedLogs();
+        if (saved == null || saved.isEmpty()) return;
+        String[] lines = saved.split("\n");
+        synchronized (recentLogs) {
+            recentLogs.clear();
+            for (String line : lines) {
+                if (!line.trim().isEmpty()) {
+                    recentLogs.addLast(line);
+                    if (recentLogs.size() >= 26) break;
+                }
+            }
+        }
+    }
+
     private void addLog(String msg) {
         Log.i(TAG, msg);
         String entry = "[" + timeFmt.format(new Date()) + "] " + msg;
+        StringBuilder sb = new StringBuilder();
         synchronized (recentLogs) {
             recentLogs.addFirst(entry);
             while (recentLogs.size() > 26) {
                 recentLogs.removeLast();
             }
+            for (String line : recentLogs) {
+                sb.append(line).append('\n');
+            }
+        }
+        if (prefs != null) {
+            prefs.setSavedLogs(sb.toString());
         }
     }
 }

@@ -24,6 +24,7 @@ public final class Prefs {
     private static final String KEY_AUTO_HIDE_OUTSIDE = "auto_hide_outside";
     private static final String KEY_FLOAT_X = "float_x";
     private static final String KEY_FLOAT_Y = "float_y";
+    private static final String KEY_SAVED_LOGS = "saved_logs";
 
     private final SharedPreferences sp;
 
@@ -65,4 +66,7 @@ public final class Prefs {
     public int getFloatX(int def) { return sp.getInt(KEY_FLOAT_X, def); }
     public int getFloatY(int def) { return sp.getInt(KEY_FLOAT_Y, def); }
     public void setFloatPos(int x, int y) { sp.edit().putInt(KEY_FLOAT_X, x).putInt(KEY_FLOAT_Y, y).apply(); }
+
+    public String getSavedLogs() { return sp.getString(KEY_SAVED_LOGS, ""); }
+    public void setSavedLogs(String logs) { sp.edit().putString(KEY_SAVED_LOGS, logs).apply(); }
 }

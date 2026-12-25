@@ -9,30 +9,36 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Focused ad & popup detector for Hongguo Short Drama (com.phoenix.read) — v2.3.0.
- * Zero interference with normal episode playback; strictly detects:
+ * Focused ad & popup detector for Hongguo Short Drama (com.phoenix.read) — v2.3.3.
+ * Zero interference with normal episode playback (both portrait and landscape hidden-HUD):
  * 1. Swipeable feed ads ("广告", "推广", "立即下载", "点击进入直播间", "点击进入游戏", "上滑继续看短剧", etc.)
  * 2. Countdown / interstitial ads ("5s", "15秒后可跳过", "后可关闭", "领取奖励", etc.)
  * 3. Live-stream & bullet ad cards (ttlive_player_render_view / LivePlayerView)
- * 4. Universal Lynx/Canvas self-drawn ad cards (mini-game, playable, live, e-commerce cards rendered
- *    inside ViewPager2's RecyclerView with 0 TextViews, 0 texts, 0 SeekBars, 0 clickable controls,
- *    compact node tree, and TextureView / deep full-screen FrameLayout wrapper chain).
- * 5. Safe skip / close / continue buttons + avoidRects for swipe lane safety.
+ * 4. Tight Lynx/Canvas self-drawn ad card fingerprint:
+ *    - Requires >= 5 consecutive nested full-screen FrameLayouts (Lynx cards have 6-7; normal episodes <= 3)
+ *    - Requires NO RelativeLayout inside ViewPager2's RecyclerView (normal portrait & landscape episodes always have RelativeLayouts)
+ *    - Requires real TextureView/SurfaceView/WebView (NOT LottieAnimationView/ImageView)
+ *    - Requires 0 TextViews, 0 texts, 0 SeekBars, 0 clickable controls inside RecyclerView
+ * 5. Drama-title shield: never triggers on drama titles containing "第X集" or ambiguous words when drama markers are visible.
  */
 public final class ScreenAnalyzer {
 
     private static final Pattern COUNTDOWN_PATTERN = Pattern.compile("(\\d{1,2})\\s*(?:s|S|秒)(?:后|可|跳过|关闭|领取|领奖励|解锁)?");
     private static final Pattern EPISODE_PATTERN = Pattern.compile("第\\s*(\\d+)\\s*集");
 
-    // Strong indicators that the current screen is an ad
-    private static final String[] AD_KEYWORDS = new String[]{
-            "广告", "推广", "广告详情", "立即下载", "点击下载", "免费下载",
-            "查看详情", "了解详情", "立即领取", "立即体验", "应用详情",
-            "下载应用", "打开快应用", "去看看", "赞助", "广告剩余",
-            "点击跳转", "跳转至", "去下载", "立即打开", "立即购买",
-            "点击进入直播间", "进入直播间", "直播中", "讲解中", "小黄车",
-            "去抢购", "立即抢购",
-            "点击进入游戏", "进入游戏", "立即试玩", "开始试玩", "点击试玩", "免费试玩", "立即玩"
+    // Unambiguous ad badges/buttons (safe even if a drama marker exists on screen)
+    private static final String[] STRONG_AD_KEYWORDS = new String[]{
+            "广告", "广告详情", "广告剩余", "立即下载", "点击下载", "免费下载",
+            "应用详情", "下载应用", "打开快应用", "去下载",
+            "点击进入直播间", "点击进入游戏", "立即试玩", "开始试玩", "点击试玩", "免费试玩"
+    };
+
+    // Secondary ad keywords (only trigger when NO drama marker / SeekBar is present)
+    private static final String[] SOFT_AD_KEYWORDS = new String[]{
+            "推广", "查看详情", "了解详情", "立即领取", "立即体验",
+            "点击跳转", "跳转至", "立即打开", "立即购买",
+            "进入直播间", "直播中", "讲解中", "小黄车",
+            "去抢购", "立即抢购", "进入游戏"
     };
 
     // Prompts explicitly telling user to swipe past an ad/card to continue watching
@@ -68,7 +74,8 @@ public final class ScreenAnalyzer {
         public boolean hasFullScreenPager = false;
         public int pagerNodeCount = 0;
         public int pagerClickableCount = 0;
-        public boolean pagerHasMediaSurface = false;
+        public boolean pagerHasRealMediaSurface = false;
+        public boolean pagerHasRelativeLayout = false;
         public int pagerMaxFullFrameChain = 0;
 
         public boolean isFeedAd = false;
@@ -77,6 +84,7 @@ public final class ScreenAnalyzer {
         public boolean hasSwipePrompt = false;
         public int countdownRemainingSec = -1;
         public String adReason = "";
+        private String softAdCandidate = "";
 
         public Rect safeSkipClickBounds = null;
         public String safeSkipLabel = "";
@@ -110,7 +118,7 @@ public final class ScreenAnalyzer {
         public String toStructMetrics() {
             return "n=" + nodeCount + ",rv=" + pagerNodeCount + ",tv=" + textViewCount
                     + ",clk=" + pagerClickableCount + ",chain=" + pagerMaxFullFrameChain
-                    + ",media=" + pagerHasMediaSurface;
+                    + ",rl=" + pagerHasRelativeLayout + ",surf=" + pagerHasRealMediaSurface;
         }
     }
 
@@ -130,7 +138,14 @@ public final class ScreenAnalyzer {
         CharSequence pkg = root.getPackageName();
         snap.packageName = pkg != null ? pkg.toString() : "";
 
-        walk(root, snap, 0, false, 0);
+        Rect initialClip = new Rect(0, 0, snap.screenWidth, snap.screenHeight);
+        walk(root, snap, 0, false, 0, initialClip);
+
+        // Only promote a soft ad keyword if we are NOT on a normal drama episode screen
+        if (snap.adReason.isEmpty() && !snap.softAdCandidate.isEmpty()
+                && !snap.hasDramaMarker && !snap.hasSeekBar) {
+            snap.adReason = snap.softAdCandidate;
+        }
 
         boolean sawAdKeyword = !snap.adReason.isEmpty();
         boolean sawCountdown = snap.countdownRemainingSec > 0
@@ -143,7 +158,6 @@ public final class ScreenAnalyzer {
             snap.isFeedAd = true;
             snap.isCountdownAd = false;
         } else if (sawAdKeyword) {
-            // If there's a safe top skip/close button and no normal drama marker, treat as interstitial ad
             if (!snap.hasDramaMarker && snap.safeSkipClickBounds != null) {
                 snap.isCountdownAd = true;
                 snap.isFeedAd = false;
@@ -160,43 +174,53 @@ public final class ScreenAnalyzer {
     }
 
     /**
-     * Detects self-drawn Lynx/Canvas ad cards (e.g. mini-games like "魔塔勇士", playable ads,
+     * Strict structural fingerprint for self-drawn Lynx/Canvas ad cards (mini-games, playable ads,
      * live-stream promos) embedded in Hongguo's ViewPager2 player.
-     * Normal drama episodes ALWAYS have either visible TextViews/drama markers/SeekBars
-     * or 100+ nodes & clickable controls, whereas Lynx ad cards have 0 TextViews, 0 texts,
-     * 0 SeekBars, 0 clickable controls inside RecyclerView, and a compact TextureView/FrameLayout tree.
+     *
+     * Verified against real device captures:
+     * - Normal landscape hidden-HUD episode: chain <= 3, pagerHasRelativeLayout = true, only Lottie ImageViews
+     * - Normal portrait episode: has SeekBar, TextViews, clickable buttons, RelativeLayouts, chain <= 2
+     * - Portrait Lynx game ad ("魔塔勇士"): chain = 7, pagerHasRelativeLayout = false, TextureView = true, rv = 15..17, tv = 0, clk = 0
+     * - Landscape Lynx live ad ("兰知春序"): chain = 6, pagerHasRelativeLayout = false, TextureView = true, tv = 0, clk = 0
      */
     private static boolean isLynxCanvasCardAd(Snapshot snap) {
         if (!snap.hasFullScreenPager) return false;
         if (!snap.sampleTexts.isEmpty()) return false;
         if (snap.textViewCount > 0 || snap.hasSeekBar || snap.hasDramaMarker) return false;
         if (snap.pagerClickableCount > 0) return false;
+        if (snap.pagerHasRelativeLayout) return false;
         if (snap.pagerNodeCount < 6 || snap.pagerNodeCount > 65) return false;
-        if (snap.nodeCount > 95) return false;
-        return snap.pagerHasMediaSurface || snap.pagerMaxFullFrameChain >= 4;
+        return snap.pagerMaxFullFrameChain >= 5 && snap.pagerHasRealMediaSurface;
     }
 
     private static void walk(AccessibilityNodeInfo node, Snapshot snap, int depth,
-                             boolean insidePager, int fullFrameChain) {
+                             boolean insidePager, int fullFrameChain, Rect clipRect) {
         if (node == null || depth > 45 || snap.nodeCount > 2200) return;
         snap.nodeCount++;
 
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
 
-        // Prune entire off-screen ViewPager2 page subtrees so adjacent ad/drama pages never bleed in
         if (bounds.width() > 0 && bounds.height() > 0) {
-            if (!isRectInScreen(bounds, snap.screenWidth, snap.screenHeight)) {
+            if (!isRectInClip(bounds, clipRect)) {
                 return;
             }
         }
 
         boolean inScreen = bounds.width() > 0 && bounds.height() > 0
-                && isRectInScreen(bounds, snap.screenWidth, snap.screenHeight);
+                && isRectInClip(bounds, clipRect);
 
         String cls = node.getClassName() != null ? node.getClassName().toString() : "";
         String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
         String combined = getNodeLabel(node);
+
+        Rect childClip = clipRect;
+        if (inScreen && (cls.contains("ViewPager") || cls.contains("RecyclerView"))) {
+            Rect narrowed = new Rect(clipRect);
+            if (narrowed.intersect(bounds)) {
+                childClip = narrowed;
+            }
+        }
 
         boolean isFullish = inScreen
                 && bounds.width() >= snap.screenWidth * 0.85f
@@ -215,9 +239,12 @@ public final class ScreenAnalyzer {
                 if (node.isClickable()) {
                     snap.pagerClickableCount++;
                 }
-                if (cls.contains("TextureView") || cls.contains("SurfaceView")
-                        || cls.contains("WebView") || cls.contains("ImageView")) {
-                    snap.pagerHasMediaSurface = true;
+                if (cls.contains("RelativeLayout")) {
+                    snap.pagerHasRelativeLayout = true;
+                }
+                // Only real media surfaces (NOT ImageView / LottieAnimationView which appear in normal drama)
+                if (cls.contains("TextureView") || cls.contains("SurfaceView") || cls.contains("WebView")) {
+                    snap.pagerHasRealMediaSurface = true;
                 }
                 if (isFullish && cls.endsWith("FrameLayout")) {
                     nextFrameChain = fullFrameChain + 1;
@@ -264,10 +291,12 @@ public final class ScreenAnalyzer {
                 snap.sampleTexts.add(combined);
             }
 
-            // Drama episode marker
-            if (snap.episodeNumber < 0) {
-                Matcher em = EPISODE_PATTERN.matcher(combined);
-                if (em.find()) {
+            // Drama episode marker (e.g. "卿本红尘却相宜 第61集")
+            boolean isEpisodeTitleNode = false;
+            Matcher em = EPISODE_PATTERN.matcher(combined);
+            if (em.find()) {
+                isEpisodeTitleNode = true;
+                if (snap.episodeNumber < 0) {
                     try {
                         snap.episodeNumber = Integer.parseInt(em.group(1));
                         snap.hasDramaMarker = true;
@@ -278,59 +307,66 @@ public final class ScreenAnalyzer {
                 snap.hasDramaMarker = true;
             }
 
-            // Explicit swipe-to-continue prompt
-            if (!snap.hasSwipePrompt) {
-                for (String kw : SWIPE_PROMPT_KEYWORDS) {
-                    if (combined.contains(kw)) {
-                        snap.hasSwipePrompt = true;
-                        if (snap.adReason.isEmpty()) snap.adReason = combined;
-                        break;
-                    }
-                }
-            }
-
-            // Countdown ad indicators (e.g. "12s后可领取", "5秒后跳过", "8s", "广告剩余 10s")
-            Matcher cm = COUNTDOWN_PATTERN.matcher(combined);
-            if (cm.find()) {
-                boolean hasAdContext = combined.contains("跳过")
-                        || combined.contains("关闭")
-                        || combined.contains("领取")
-                        || combined.contains("奖励")
-                        || combined.contains("广告")
-                        || combined.contains("解锁");
-                if (hasAdContext || combined.matches("^\\d{1,2}\\s*[sS秒]$")) {
-                    try {
-                        int rem = Integer.parseInt(cm.group(1));
-                        if (rem >= 0 && rem <= 90) {
-                            snap.countdownRemainingSec = Math.max(snap.countdownRemainingSec, rem);
-                            // A bare "0s" can also be the end of an episode.
-                            if ((rem > 0 || hasAdContext) && snap.adReason.isEmpty()) snap.adReason = combined;
+            // Never run ad keyword checks against a drama's own episode title!
+            if (!isEpisodeTitleNode) {
+                if (!snap.hasSwipePrompt) {
+                    for (String kw : SWIPE_PROMPT_KEYWORDS) {
+                        if (combined.contains(kw)) {
+                            snap.hasSwipePrompt = true;
+                            if (snap.adReason.isEmpty()) snap.adReason = combined;
+                            break;
                         }
-                    } catch (NumberFormatException ignored) {}
-                }
-            }
-
-            // Ad keywords
-            if (snap.adReason.isEmpty()) {
-                for (String kw : AD_KEYWORDS) {
-                    if (combined.equals(kw) || (combined.length() <= 18 && combined.contains(kw))) {
-                        snap.adReason = combined;
-                        break;
                     }
                 }
-            }
 
-            // Safe skip / close / continue button candidate
-            if (snap.safeSkipClickBounds == null && isSafeSkipText(combined)) {
-                boolean isUpperArea = bounds.top < snap.screenHeight * 0.38f;
-                boolean isDialogAction = combined.equals("残忍离开")
-                        || combined.equals("以后再说")
-                        || combined.equals("继续观看")
-                        || combined.equals("继续看剧")
-                        || combined.equals("不再提示");
-                if (isUpperArea || isDialogAction) {
-                    snap.safeSkipClickBounds = new Rect(bounds);
-                    snap.safeSkipLabel = combined;
+                Matcher cm = COUNTDOWN_PATTERN.matcher(combined);
+                if (cm.find()) {
+                    boolean hasAdContext = combined.contains("跳过")
+                            || combined.contains("关闭")
+                            || combined.contains("领取")
+                            || combined.contains("奖励")
+                            || combined.contains("广告")
+                            || combined.contains("解锁");
+                    if (hasAdContext || combined.matches("^\\d{1,2}\\s*[sS秒]$")) {
+                        try {
+                            int rem = Integer.parseInt(cm.group(1));
+                            if (rem >= 0 && rem <= 90) {
+                                snap.countdownRemainingSec = Math.max(snap.countdownRemainingSec, rem);
+                                if ((rem > 0 || hasAdContext) && snap.adReason.isEmpty()) snap.adReason = combined;
+                            }
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+
+                if (snap.adReason.isEmpty()) {
+                    for (String kw : STRONG_AD_KEYWORDS) {
+                        if (combined.equals(kw) || (combined.length() <= 14 && combined.contains(kw))) {
+                            snap.adReason = combined;
+                            break;
+                        }
+                    }
+                }
+
+                if (snap.adReason.isEmpty() && snap.softAdCandidate.isEmpty()) {
+                    for (String kw : SOFT_AD_KEYWORDS) {
+                        if (combined.equals(kw) || (combined.length() <= 14 && combined.contains(kw))) {
+                            snap.softAdCandidate = combined;
+                            break;
+                        }
+                    }
+                }
+
+                if (snap.safeSkipClickBounds == null && isSafeSkipText(combined)) {
+                    boolean isUpperArea = bounds.top < snap.screenHeight * 0.38f;
+                    boolean isDialogAction = combined.equals("残忍离开")
+                            || combined.equals("以后再说")
+                            || combined.equals("继续观看")
+                            || combined.equals("继续看剧")
+                            || combined.equals("不再提示");
+                    if (isUpperArea || isDialogAction) {
+                        snap.safeSkipClickBounds = new Rect(bounds);
+                        snap.safeSkipLabel = combined;
+                    }
                 }
             }
         }
@@ -340,7 +376,7 @@ public final class ScreenAnalyzer {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
                 try {
-                    walk(child, snap, depth + 1, nowInsidePager, nextFrameChain);
+                    walk(child, snap, depth + 1, nowInsidePager, nextFrameChain, childClip);
                 } finally {
                     child.recycle();
                 }
@@ -348,8 +384,8 @@ public final class ScreenAnalyzer {
         }
     }
 
-    private static boolean isRectInScreen(Rect r, int w, int h) {
-        return r.right > 0 && r.bottom > 0 && r.left < w && r.top < h;
+    private static boolean isRectInClip(Rect r, Rect clip) {
+        return r.right > clip.left && r.bottom > clip.top && r.left < clip.right && r.top < clip.bottom;
     }
 
     private static String getNodeLabel(AccessibilityNodeInfo n) {
